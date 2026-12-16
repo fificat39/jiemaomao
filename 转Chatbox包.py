@@ -99,6 +99,13 @@ def biz_to_session(biz, share_id, with_think=True, attach_text=None, tag=None):
     stats = {"think": 0, "files": 0, "tip": 0, "other": 0, "empty": 0}
     raw = list(biz.get("messages") or [])
     raw.sort(key=lambda m: m.get("message_id") or 0)
+    # 按 message_id 排完后顺手核对 parent 链：若分享里混进了分叉，别静默错序
+    for prev, cur in zip(raw, raw[1:]):
+        pid = cur.get("parent_id")
+        if pid is not None and pid != prev.get("message_id"):
+            print("⚠️ %s：parent 链不连续（id=%s 的 parent=%s，上一条 id=%s），可能含分叉；请核对导出的对话顺序"
+                  % (share_id, cur.get("message_id"), pid, prev.get("message_id")))
+            break
 
     messages = []
     prev_ms = 0
@@ -235,7 +242,8 @@ def main():
     if args.from_json:
         d = json.load(open(args.from_json, encoding="utf-8"))
         biz = d["data"]["biz_data"] if "data" in d else d
-        share_id = re.sub(r"[^A-Za-z0-9_-]", "", args.from_json.rsplit("_", 1)[-1].replace(".json", "")) or "local"
+        stem = os.path.splitext(os.path.basename(args.from_json))[0]
+        share_id = re.sub(r"[^A-Za-z0-9_-]", "", (stem.split("_", 1)[1] if "_" in stem else stem)) or "local"
         sid, session, entry, stats = biz_to_session(biz, share_id, args.with_think, attach_text, args.tag)
         packets.append((sid, session, entry, stats))
         print("📦 %s：%d 条消息（思考链 %d 条%s · 附件 %d · 丢 TIP %d · 空 %d）"
