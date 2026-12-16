@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""体检Chatbox包.py —— 导入失败时，先告诉你是哪一条不满足
+
+用法
+    python3 体检Chatbox包.py 某人给的.zip
+
+它逐条查 RikkaHub 导入器真正会 require 的东西（依据 ChatboxImporter.kt / BackupVM.kt）：
+
+    ① zip 能不能打开
+    ② 根目录有没有 manifest.json（**最常见的错：套了一层文件夹**）
+    ③ manifest.format 必须 == "chatbox-backup"
+    ④ manifest.formatVersion 必须 == 2
+    ⑤ sessions[].path 在包里存在
+    ⑥ 会话 JSON 有 messages 且非空
+    ⑦ 每条消息 role ∈ {user, assistant}、contentParts 非空、timestamp 是整数毫秒
+
+任何一条不过，导入就一定失败（或整条会话被静默跳过）。
+全过还导不进去，那就不是格式问题，往「会话 id 已存在 → 跳过」「文件选择器拿不到文件」那边查。
+"""
+import json
+import os
+import sys
+import zipfile
+
+OK, BAD, WARN = "✅", "❌", "⚠️"
+
+
+def check(path):
+    print("体检：%s（%.1f KB）\n" % (path, os.path.getsize(path) / 1024))
+    problems, warns = [], []
+
+    try:
+        z = zipfile.ZipFile(path)
+    except Exception as e:
+        print("%s 打不开，不是合法 zip：%s" % (BAD, e))
+        return 1
+
+    names = z.namelist()
+    print("   条目 %d 个，前几个：%s" % (len(names), ", ".join(names[:4])))
+
+    # ② manifest 位置
+    if "manifest.json" not in names:
+        nested = [n for n in names if n.endswith("/manifest.json")]
+        if nested:
+            print("%s manifest.json 在子目录里（%s）——**包里套了一层文件夹**" % (BAD, nested[0]))
+            print("   修法：把里面那层的所有内容重新压到 zip 根目录，别带外层目录名。")
+        else:
+            print("%s 找不到 manifest.json —— 这根本不是 Chatbox 备份包" % BAD)
+        return 2
+    print("%s manifest.json 在根目录" % OK)
+
+    try:
+        m = json.loads(z.read("manifest.json").decode("utf-8"))
+    except Exception as e:
+        print("%s manifest.json 不是合法 JSON：%s" % (BAD, e))
+        return 2
+
+    # ③④ 格式与版本
+    fmt, ver = m.get("format"), m.get("formatVersion")
+    if fmt != "chatbox-backup":
+        print("%s format = %r，应该是 \"chatbox-backup\"" % (BAD, fmt))
+        problems.append("format")
+    else:
+        print("%s format 正确" % OK)
+    if ver != 2:
+        print("%s formatVersion = %r，应该是 2" % (BAD, ver))
+        problems.append("formatVersion")
+    else:
+        print("%s formatVersion 正确" % OK)
+
+    sessions = m.get("sessions") or []
+    if not sessions:
+        print("%s sessions 是空的 —— 没有会话可导" % BAD)
+        problems.append("sessions")
+    print("   会话 %d 个" % len(sessions))
+
+    # ⑤⑥⑦ 逐个会话
+    for i, s in enumerate(sessions, 1):
+        p = s.get("path")
+        tag = "会话%d(%s)" % (i, s.get("id") or "无 id")
+        if not p or p not in names:
+            print("%s %s：path %r 在包里不存在" % (BAD, tag, p))
+            problems.append("path")
+            continue
+        try:
+            sess = json.loads(z.read(p).decode("utf-8"))
+        except Exception as e:
+            print("%s %s：session.json 不是合法 JSON：%s" % (BAD, tag, e))
+            problems.append("json")
+            continue
+        msgs = sess.get("messages") or []
+        if not msgs:
+            print("%s %s：messages 为空（整条会被静默跳过）" % BAD, tag)
+            problems.append("empty")
+            continue
+        bad_role = bad_part = bad_ts = 0
+        for mm in msgs:
+            if mm.get("role") not in ("user", "assistant"):
+                bad_role += 1
+            if not mm.get("contentParts"):
+                bad_part += 1
+            if not isinstance(mm.get("timestamp"), int):
+                bad_ts += 1
+        detail = []
+        if bad_role:
+            detail.append("role 不认识 %d 条" % bad_role)
+        if bad_part:
+            detail.append("contentParts 为空 %d 条" % bad_part)
+        if bad_ts:
+            detail.append("timestamp 不是整数 %d 条" % bad_ts)
+        if detail:
+            print("%s %s：%d 条消息，但 %s" % (BAD, tag, len(msgs), "；".join(detail)))
+            problems.append("message")
+        else:
+            print("%s %s：%d 条消息，结构合规" % (OK, tag, len(msgs)))
+        if not (s.get("meta") or {}).get("name"):
+            warns.append("会话%d 没有 meta.name（只是标题丢失，不影响导入）" % i)
+
+    for w in warns:
+        print("%s %s" % (WARN, w))
+
+    print("\n—— 结论 ——")
+    if problems:
+        print("%s 格式不过：%s" % (BAD, "、".join(sorted(set(problems)))))
+        print("   这几条里任何一条不过，RikkaHub 都导不进去。")
+        return 3
+    print("%s 格式全过。还导不进去就往这两处查：" % OK)
+    print("   1) 同一个会话 id 以前导入过 → 会被跳过（不报错、也不新增）")
+    print("   2) 文件选择器选不到该文件（先拷到 Download 再选）")
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("用法: python3 体检Chatbox包.py <某人的.zip>")
+    sys.exit(check(sys.argv[1]))
