@@ -1,0 +1,76 @@
+{
+  "code": 0,
+  "msg": "",
+  "data": {
+    "biz_code": 0,
+    "biz_data": {
+      "title": "示例：整理一段访谈笔记",
+      "messages": [
+        {
+          "message_id": 1,
+          "parent_id": null,
+          "role": "USER",
+          "inserted_at": 1730000000,
+          "fragments": [
+            {
+              "type": "REQUEST",
+              "content": "我把访谈记录贴给你，帮我整理成三条要点，尽量简洁。"
+            }
+          ]
+        },
+        {
+          "message_id": 2,
+          "parent_id": 1,
+          "role": "ASSISTANT",
+          "inserted_at": 1730000001,
+          "fragments": [
+            {
+              "type": "THINK",
+              "content": "用户需要把访谈记录压缩成三条要点，先请对方提供原文。"
+            },
+            {
+              "type": "RESPONSE",
+              "content": "好的，把访谈记录发来，我会整理成三条要点。"
+            }
+          ]
+        },
+        {
+          "message_id": 3,
+          "parent_id": 2,
+          "role": "USER",
+          "inserted_at": 1730000002,
+          "fragments": [
+            {
+              "type": "REQUEST",
+              "content": "受访者说：刚接手项目时最担心时间不够，后来靠拆分任务和每天复盘慢慢稳住了。"
+            }
+          ]
+        },
+        {
+          "message_id": 4,
+          "parent_id": 3,
+          "role": "ASSISTANT",
+          "inserted_at": 1730000003,
+          "fragments": [
+            {
+              "type": "THINK",
+              "content": "从访谈中提炼三个主题：担忧、方法、结果。"
+            },
+            {
+              "type": "RESPONSE",
+              "content": "1. 最初担心时间不够。\n2. 用拆分任务和每日复盘稳住节奏。\n3. 结果：项目逐步走上正轨。"
+            },
+            {
+              "type": "FILE",
+              "files": [
+                {
+                  "file_name": "访谈提纲.pdf"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
