@@ -1,0 +1,7 @@
+样本/
+接猫_*/
+转录/
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
