@@ -1,0 +1,2 @@
+# 全部脚本仅使用 Python 3 标准库，无需安装第三方依赖。
+# 转录附件.py 需要 DEEPSEEK_API_KEY，并会产生 API 费用。
