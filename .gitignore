@@ -2,6 +2,7 @@
 接猫_*/
 转录/
 *.zip
+!examples/*.zip
 __pycache__/
 *.pyc
 .DS_Store
