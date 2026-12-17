@@ -18,9 +18,12 @@
 任何一条不过，导入就一定失败（或整条会话被静默跳过）。
 全过还导不进去，那就不是格式问题，往「会话 id 已存在 → 跳过」「文件选择器拿不到文件」那边查。
 """
+import contextlib
+import io
 import json
 import os
 import sys
+import tempfile
 import zipfile
 
 OK, BAD, WARN = "✅", "❌", "⚠️"
@@ -131,7 +134,44 @@ def check(path):
     return 0
 
 
+def self_test():
+    """离线自检：造一个合格包、一个套目录的包、一个格式不对的包，确认体检能分别识别。"""
+    with tempfile.TemporaryDirectory() as td:
+        def make(path, manifest, session=None, prefix=""):
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr(prefix + "manifest.json", json.dumps(manifest, ensure_ascii=False))
+                if session is not None:
+                    z.writestr(prefix + "sessions/ds_t/session.json", json.dumps(session, ensure_ascii=False))
+
+        manifest = {"format": "chatbox-backup", "formatVersion": 2,
+                    "sessions": [{"id": "ds_t", "path": "sessions/ds_t/session.json", "meta": {"name": "测试"}}]}
+        session = {"id": "ds_t", "name": "测试",
+                   "messages": [{"id": "1", "role": "user", "contentParts": [{"type": "text", "text": "hi"}], "timestamp": 1}]}
+
+        ok = os.path.join(td, "ok.zip"); make(ok, manifest, session)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(ok)
+        assert rc == 0, buf.getvalue()
+
+        nested = os.path.join(td, "nested.zip"); make(nested, manifest, session, "folder/")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(nested)
+        assert rc == 2 and "套了一层文件夹" in buf.getvalue(), buf.getvalue()
+
+        bad = os.path.join(td, "bad.zip"); make(bad, {"format": "oops", "formatVersion": 2, "sessions": []})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(bad)
+        assert rc == 3, buf.getvalue()
+    print("✅ 体检脚本离线自检通过：3 组")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
+        self_test()
+        sys.exit(0)
     if len(sys.argv) < 2:
-        sys.exit("用法: python3 体检Chatbox包.py <某人的.zip>")
+        sys.exit("用法: python3 体检Chatbox包.py <某人的.zip> 或 --self-test")
     sys.exit(check(sys.argv[1]))
