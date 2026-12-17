@@ -59,6 +59,22 @@ python3 体检Chatbox包.py 导入.zip
 <img src="docs/rikka-4-edit-title.jpg" width="300" alt="点击 RikkaHub 对话标题">
 <img src="docs/rikka-5-edit-title-dialog.jpg" width="300" alt="编辑标题弹窗">
 
+## 离线自检与报错怎么看
+
+不用联网也能检查脚本是否还正常：
+
+```bash
+python3 抠对话_抢救版.py --self-test
+python3 转Chatbox包.py --self-test
+python3 体检Chatbox包.py --self-test
+```
+
+如果抓取或转换时报错，先看提示：
+
+- “这个分享链接打不开了：biz_code=…”或“没有对话内容 / 没有消息”：通常是分享已过期、被删除、没有公开，或者没勾选对话。回 DeepSeek 重新生成一条分享链接再试。
+- “接口返回里没有 data …”或“接口返回的不是合法 JSON”：可能是网络被拦截，或官方改了接口；先重试，还是不行就说明接口变了。
+- “HTTP …”或“抓取失败”：多半是网络问题，检查网络后重试一次。
+
 ## 注意事项（预警）
 
 - **分叉对话只能导出当前勾选的分支。** 在 DeepSeek 的多选界面勾选哪条，分享链接里就只有那条；无法把同一个分叉口的两条分支同时打进一个包。要保留另一条，需要回 DeepSeek 勾选另一分支，重新生成分享链接。
