@@ -68,6 +68,39 @@ def transcribe(key, file_id, max_tokens=8000, temperature=0):
     return text, j.get("stop_reason"), j.get("usage")
 
 
+def http_hint(code):
+    return {
+        401: "API key 无效或没权限",
+        402: "余额不足或需要付费",
+        403: "没有权限使用该模型或接口",
+        413: "文件太大",
+        429: "请求太频繁，稍后再试",
+    }.get(code, "检查网络和 API key 后重试")
+
+
+def pick_output(outdir, name):
+    """返回 (输出路径, 是否已有同一来源的成品可跳过)。"""
+    stem, ext = os.path.splitext(name)
+    ext = ext.lstrip(".")
+    for cand in (stem + ".md", "%s.%s.md" % (stem, ext)):
+        p = os.path.join(outdir, cand)
+        if not os.path.exists(p):
+            return p, False
+        try:
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                head = f.read(240)
+        except OSError:
+            head = ""
+        if os.path.getsize(p) > 200 and ("转录自：%s ｜" % name) in head:
+            return p, True
+    k = 2
+    while True:
+        p = os.path.join(outdir, "%s.%s_%d.md" % (stem, ext, k))
+        if not os.path.exists(p):
+            return p, False
+        k += 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("target")
@@ -75,46 +108,77 @@ def main():
     ap.add_argument("--key", default=os.environ.get("DEEPSEEK_API_KEY", ""))
     ap.add_argument("--max-tokens", type=int, default=8000)
     ap.add_argument("--temperature", type=float, default=0.0,
-                    help="默认 0：转录要可复现，不要采样（实测 T=1 会有一 % 级波动）")
+                    help="默认 0：转录要可复现，不要采样（实测 T=1 会有小幅波动）")
     args = ap.parse_args()
     if not args.key:
         sys.exit("缺 key：--key 或 DEEPSEEK_API_KEY")
+    if not os.path.exists(args.target):
+        sys.exit("找不到输入文件或目录：%s" % args.target)
 
-    targets = ([args.target] if os.path.isfile(args.target)
-               else [os.path.join(args.target, f) for f in sorted(os.listdir(args.target))
-                     if f.lower().rsplit(".", 1)[-1] in LAYOUT_EXTS])
+    if os.path.isfile(args.target):
+        ext = args.target.lower().rsplit(".", 1)[-1] if "." in args.target else ""
+        if ext not in LAYOUT_EXTS:
+            sys.exit("不支持的文件类型：%s（支持：%s）" % (args.target, "、".join(sorted(LAYOUT_EXTS))))
+        targets = [args.target]
+    else:
+        targets = [os.path.join(args.target, f) for f in sorted(os.listdir(args.target))
+                   if f.lower().rsplit(".", 1)[-1] in LAYOUT_EXTS]
+        if not targets:
+            print("❌ 目录里没有支持的文件（支持：%s）" % "、".join(sorted(LAYOUT_EXTS)))
+            return 1
     os.makedirs(args.out, exist_ok=True)
-    ok = 0
+    ok = skipped = failed = 0
     for path in targets:
         name = os.path.basename(path)
-        dst = os.path.join(args.out, os.path.splitext(name)[0] + ".md")
-        if os.path.exists(dst) and os.path.getsize(dst) > 200:
+        dst, already = pick_output(args.out, name)
+        if already:
             print("⏭  已有，跳过：%s" % name)
-            ok += 1
+            skipped += 1
             continue
         t0 = time.time()
         try:
             meta = upload(args.key, path)
             fid = meta.get("id")
+            if not fid:
+                raise RuntimeError("上传成功但接口没返回 file_id，无法继续转录")
             text, stop, usage = transcribe(args.key, fid, args.max_tokens, args.temperature)
             tries = 0
             while stop == "max_tokens" and tries < 2:      # 被输出上限截断就加预算重来，别留下半份
                 tries += 1
                 print("   ⚠️ 截断了（%d 字），加预算重试 %d/2" % (len(text), tries))
                 text, stop, usage = transcribe(args.key, fid, args.max_tokens * (2 ** tries))
+            if stop == "max_tokens":
+                raise RuntimeError("加上重试后仍然被截断（只拿到 %d 字），没有写出半份文件" % len(text))
+            if not text or not text.strip():
+                raise RuntimeError("接口没有返回正文（stop=%s），没有写出空文件" % stop)
             header = ("<!-- 转录自：%s ｜ file_id=%s ｜ 由 转录附件.py 生成 -->\n\n"
                       % (name, fid))
-            open(dst, "w", encoding="utf-8").write(header + text)
+            tmp = dst + ".tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(header + text)
+                os.replace(tmp, dst)
+            except Exception:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
             ok += 1
             print("✅ %s  %d 字  stop=%s  in=%s out=%s  %.1fs"
                   % (name, len(text), stop, (usage or {}).get("input_tokens"),
                      (usage or {}).get("output_tokens"), time.time() - t0))
         except urllib.error.HTTPError as e:
-            print("❌ %s  HTTP %s  %s" % (name, e.code, e.read().decode()[:200]))
+            body = e.read().decode("utf-8", "replace")[:200]
+            print("❌ %s  HTTP %s（%s）%s" % (name, e.code, http_hint(e.code), ("：" + body) if body else ""))
+            failed += 1
         except Exception as e:
-            print("❌ %s  %s: %s" % (name, type(e).__name__, e))
-    print("—— 成功 %d / %d，输出在 %s" % (ok, len(targets), args.out))
+            print("❌ %s  %s" % (name, e))
+            failed += 1
+    print("—— 成功 %d ｜ 跳过 %d ｜ 失败 %d ｜ 共 %d，输出在 %s"
+          % (ok, skipped, failed, len(targets), args.out))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
