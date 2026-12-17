@@ -67,14 +67,17 @@ def fetch(sid, timeout=60, retries=2):
 
 def extract(raw):
     j = json.loads(raw)
-    d = j.get("data") or {}
+    if not isinstance(d := j.get("data"), dict):
+        raise RuntimeError("接口返回里没有 data：官方可能改了接口，或分享链接已失效")
     code = d.get("biz_code", 0)
     if code not in (0, None):
-        raise RuntimeError("接口业务码 biz_code=%s（分享不存在/已删除/被封）" % code)
-    b = d.get("biz_data") or {}
+        raise RuntimeError("这个分享链接打不开了：biz_code=%s（分享可能已过期、被删除、未公开，或链接不完整）" % code)
+    b = d.get("biz_data")
+    if not isinstance(b, dict):
+        raise RuntimeError("这个分享链接里没有对话内容：分享可能已过期/被删除，或官方改了接口")
     ms = b.get("messages") or []
     if not ms:
-        raise RuntimeError("空壳：biz_data.messages 为空")
+        raise RuntimeError("这个分享链接里没有消息：可能没有勾选任何对话，或分享已失效")
     return b.get("title") or "", ms
 
 
