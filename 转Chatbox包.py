@@ -10,6 +10,7 @@
     python3 转Chatbox包.py --from-json 接猫_xxx.json -o 输出.zip   # 用已抓好的包，不联网
     python3 转Chatbox包.py <链接> --no-think                      # 不要思考链（省 token 用）
     python3 转Chatbox包.py <链接> --tag 副本2                     # 同一个对话要第二份：必须换 id
+    python3 转Chatbox包.py --self-test                              # 离线自检（不联网）
 
 注意
     RikkaHub 导入前会查会话 id，已存在就整条跳过（不覆盖、也不重复）。
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import zipfile
 from urllib import error as urlerr
 from urllib import request as urlreq
@@ -50,6 +52,27 @@ def parse_share_id(s):
     raise ValueError("看不懂的分享标识：%r" % s)
 
 
+def extract_biz(raw):
+    """检查接口返回的 JSON；不合法时给出人话原因，而不是让上层崩在 None 上。"""
+    if not isinstance(raw, dict):
+        raise RuntimeError("接口返回的不是 JSON 对象：可能被网络拦截了，或官方改了接口")
+    if raw.get("code") != 0:
+        raise RuntimeError("接口拒了：code=%s msg=%r（分享链接可能无效，或接口规则变了）" % (raw.get("code"), raw.get("msg")))
+    data = raw.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("接口返回里没有 data：官方可能改了接口，或分享链接已失效")
+    biz_code = data.get("biz_code", 0)
+    if biz_code not in (0, None):
+        raise RuntimeError("这个分享链接打不开了：biz_code=%s（分享可能已过期、被删除、未公开，或链接不完整）" % biz_code)
+    biz = data.get("biz_data")
+    if not isinstance(biz, dict):
+        raise RuntimeError("这个分享链接里没有对话内容：分享可能已过期/被删除，或官方改了接口")
+    msgs = biz.get("messages")
+    if not isinstance(msgs, list) or not msgs:
+        raise RuntimeError("这个分享链接里没有消息：可能没有勾选任何对话，或分享已失效")
+    return biz
+
+
 def fetch_biz(share_id, timeout=40):
     url = "%s?share_id=%s" % (API, share_id)
     req = urlreq.Request(url, headers=HEADERS)
@@ -57,12 +80,12 @@ def fetch_biz(share_id, timeout=40):
         with urlreq.urlopen(req, timeout=timeout) as r:
             raw = json.loads(r.read().decode("utf-8"))
     except urlerr.HTTPError as e:
-        raise RuntimeError("HTTP %s：%s" % (e.code, e.reason))
+        raise RuntimeError("HTTP %s：%s（可能是网络或接口暂时不可用）" % (e.code, e.reason))
+    except ValueError:
+        raise RuntimeError("接口返回的不是合法 JSON，可能被网络拦截了，或官方改了接口")
     except Exception as e:
-        raise RuntimeError("抓取失败：%s" % e)
-    if raw.get("code") != 0:
-        raise RuntimeError("接口拒了：code=%s msg=%r" % (raw.get("code"), raw.get("msg")))
-    return raw["data"]["biz_data"]
+        raise RuntimeError("抓取失败：%s（检查网络后再试一次）" % e)
+    return extract_biz(raw)
 
 
 # ---------- 转 ----------
@@ -212,6 +235,57 @@ def verify_zip(path, manifest):
     return problems, total_msgs
 
 
+def self_test():
+    """离线自检：不联网、不读写仓库文件，只用合成的对话跑通转换和出包检查。"""
+    n = 0
+    assert parse_share_id("https://chat.deepseek.com/share/abc_def") == "abc_def"; n += 1
+    biz = {"title": "测试", "messages": [
+        {"message_id": 1, "parent_id": None, "role": "USER", "inserted_at": 1000,
+         "fragments": [{"type": "REQUEST", "content": "第一句就是标题\n第二行"}]},
+        {"message_id": 2, "parent_id": 1, "role": "ASSISTANT", "inserted_at": 1000.004,
+         "fragments": [{"type": "THINK", "content": "想一下"}, {"type": "RESPONSE", "content": "答复"}]},
+        {"message_id": 3, "parent_id": 2, "role": "USER", "inserted_at": 1001,
+         "fragments": [{"type": "FILE", "files": [{"file_name": "图片.png"}]}]},
+    ]}
+    sid, session, entry, stats = biz_to_session(biz, "abc_def", with_think=True)
+    assert sid == "ds_abc_def"; n += 1
+    assert len(session["messages"]) == 3; n += 1
+    assert session["threadName"] == "第一句就是标题"; n += 1
+    assert session["messages"][1]["contentParts"][0]["type"] == "reasoning"; n += 1
+    assert session["messages"][1]["timestamp"] > session["messages"][0]["timestamp"]; n += 1
+    assert any("［附件：图片.png］" in p.get("text", "") for m in session["messages"] for p in m["contentParts"]); n += 1
+    sid2, session2, _, _ = biz_to_session(biz, "abc_def", with_think=False, tag="copy2")
+    assert sid2 == "ds_abc_def_copy2"; n += 1
+    assert session2["threadName"].endswith("·copy2"); n += 1
+    assert all(p.get("type") != "reasoning" for m in session2["messages"] for p in m["contentParts"]); n += 1
+    # 第一条只有附件时，标题应跳到后面有文字的消息
+    att_only = {"messages": [
+        {"message_id": 1, "parent_id": None, "role": "USER", "inserted_at": 1,
+         "fragments": [{"type": "FILE", "files": [{"file_name": "a.pdf"}]}]},
+        {"message_id": 2, "parent_id": 1, "role": "USER", "inserted_at": 2,
+         "fragments": [{"type": "REQUEST", "content": "后面的标题"}]},
+    ]}
+    _, s_att, _, _ = biz_to_session(att_only, "abc")
+    assert s_att["threadName"] == "后面的标题"; n += 1
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "test.zip")
+        manifest = write_zip(out, [(sid, session, entry, stats)])
+        problems, total = verify_zip(out, manifest)
+        assert not problems and total == 3; n += 2
+    for payload, expect in [
+        ({"code": 0, "data": {"biz_code": 0, "biz_data": None}}, "没有对话内容"),
+        ({"code": 0, "data": {"biz_code": 1001, "biz_data": None}}, "biz_code=1001"),
+        ({"code": 0, "data": {"biz_code": 0, "biz_data": {"messages": []}}}, "没有消息"),
+    ]:
+        try:
+            extract_biz(payload)
+            raise AssertionError("应该报错却没有报")
+        except RuntimeError as e:
+            assert expect in str(e), str(e)
+            n += 1
+    print("✅ 离线自检通过：%d 项" % n)
+
+
 # ---------- 主 ----------
 
 def main():
@@ -223,7 +297,11 @@ def main():
                     help="不要思考链（默认保留；去掉可省续聊的 input token）")
     ap.add_argument("--attach-dir", help="附件转录目录（*.md），把正文并进第一条用户消息")
     ap.add_argument("--tag", help="给会话 id/标题加后缀。RikkaHub 导入时会跳过同 id 的会话，想要多份并存就得换 id")
+    ap.add_argument("--self-test", action="store_true", help="离线自检（不联网）")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
 
     attach_text = None
     if args.attach_dir:
