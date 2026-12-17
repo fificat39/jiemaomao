@@ -30,7 +30,12 @@ OK, BAD, WARN = "✅", "❌", "⚠️"
 
 
 def check(path):
-    print("体检：%s（%.1f KB）\n" % (path, os.path.getsize(path) / 1024))
+    try:
+        size = os.path.getsize(path)
+    except OSError as e:
+        print("%s 找不到或读不了这个文件：%s（检查路径和文件权限）" % (BAD, e))
+        return 1
+    print("体检：%s（%.1f KB）\n" % (path, size / 1024))
     problems, warns = [], []
 
     try:
@@ -58,6 +63,9 @@ def check(path):
     except Exception as e:
         print("%s manifest.json 不是合法 JSON：%s" % (BAD, e))
         return 2
+    if not isinstance(m, dict):
+        print("%s manifest.json 顶层不是对象（应该是 {...}，不是数组或其他值）" % BAD)
+        return 2
 
     # ③④ 格式与版本
     fmt, ver = m.get("format"), m.get("formatVersion")
@@ -72,17 +80,23 @@ def check(path):
     else:
         print("%s formatVersion 正确" % OK)
 
-    sessions = m.get("sessions") or []
-    if not sessions:
-        print("%s sessions 是空的 —— 没有会话可导" % BAD)
+    sessions = m.get("sessions")
+    if not isinstance(sessions, list) or not sessions:
+        print("%s sessions 不是非空数组 —— 没有会话可导" % BAD)
         problems.append("sessions")
-    print("   会话 %d 个" % len(sessions))
+        sessions = []
+    else:
+        print("   会话 %d 个" % len(sessions))
 
     # ⑤⑥⑦ 逐个会话
     for i, s in enumerate(sessions, 1):
+        if not isinstance(s, dict):
+            print("%s 会话%d 不是对象，读不了它的 path" % (BAD, i))
+            problems.append("session")
+            continue
         p = s.get("path")
         tag = "会话%d(%s)" % (i, s.get("id") or "无 id")
-        if not p or p not in names:
+        if not isinstance(p, str) or not p or p not in names:
             print("%s %s：path %r 在包里不存在" % (BAD, tag, p))
             problems.append("path")
             continue
@@ -92,13 +106,20 @@ def check(path):
             print("%s %s：session.json 不是合法 JSON：%s" % (BAD, tag, e))
             problems.append("json")
             continue
-        msgs = sess.get("messages") or []
-        if not msgs:
-            print("%s %s：messages 为空（整条会被静默跳过）" % BAD, tag)
+        if not isinstance(sess, dict):
+            print("%s %s：session.json 顶层不是对象" % (BAD, tag))
+            problems.append("json")
+            continue
+        msgs = sess.get("messages")
+        if not isinstance(msgs, list) or not msgs:
+            print("%s %s：messages 不是非空数组（整条会被静默跳过）" % (BAD, tag))
             problems.append("empty")
             continue
-        bad_role = bad_part = bad_ts = 0
+        bad_role = bad_part = bad_ts = bad_shape = 0
         for mm in msgs:
+            if not isinstance(mm, dict):
+                bad_shape += 1
+                continue
             if mm.get("role") not in ("user", "assistant"):
                 bad_role += 1
             if not mm.get("contentParts"):
@@ -106,6 +127,8 @@ def check(path):
             if not isinstance(mm.get("timestamp"), int):
                 bad_ts += 1
         detail = []
+        if bad_shape:
+            detail.append("消息不是对象 %d 条" % bad_shape)
         if bad_role:
             detail.append("role 不认识 %d 条" % bad_role)
         if bad_part:
@@ -117,7 +140,8 @@ def check(path):
             problems.append("message")
         else:
             print("%s %s：%d 条消息，结构合规" % (OK, tag, len(msgs)))
-        if not (s.get("meta") or {}).get("name"):
+        meta = s.get("meta")
+        if not isinstance(meta, dict) or not meta.get("name"):
             warns.append("会话%d 没有 meta.name（只是标题丢失，不影响导入）" % i)
 
     for w in warns:
@@ -132,7 +156,6 @@ def check(path):
     print("   1) 同一个会话 id 以前导入过 → 会被跳过（不报错、也不新增）")
     print("   2) 文件选择器选不到该文件（先拷到 Download 再选）")
     return 0
-
 
 def self_test():
     """离线自检：造一个合格包、一个套目录的包、一个格式不对的包，确认体检能分别识别。"""
@@ -165,10 +188,37 @@ def self_test():
         with contextlib.redirect_stdout(buf):
             rc = check(bad)
         assert rc == 3, buf.getvalue()
-    print("✅ 体检脚本离线自检通过：3 组")
+
+        non_obj = os.path.join(td, "manifest_list.zip"); make(non_obj, [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(non_obj)
+        assert rc == 2 and "顶层不是对象" in buf.getvalue(), buf.getvalue()
+
+        bad_sess = os.path.join(td, "session_list.zip"); make(bad_sess, manifest, [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(bad_sess)
+        assert rc == 3 and "session.json 顶层不是对象" in buf.getvalue(), buf.getvalue()
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(os.path.join(td, "nope.zip"))
+        assert rc == 1 and "找不到或读不了" in buf.getvalue(), buf.getvalue()
+
+        bad_sessions = os.path.join(td, "sessions_str.zip")
+        make(bad_sessions, {"format": "chatbox-backup", "formatVersion": 2, "sessions": "oops"})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check(bad_sessions)
+        assert rc == 3 and "sessions 不是非空数组" in buf.getvalue(), buf.getvalue()
+    print("✅ 体检脚本离线自检通过：7 组")
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
+        print("用法: python3 体检Chatbox包.py <某人的.zip> 或 --self-test")
+        sys.exit(0)
     if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
         self_test()
         sys.exit(0)
